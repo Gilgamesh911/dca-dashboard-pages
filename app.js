@@ -10,7 +10,7 @@ const FUND_FEES={
  '019173':{subscription:[],service:.003,management:.005,custody:.001,redemption:[[7,.015],[Infinity,0]]}
 };
 function subscriptionFee(code,amount){let tier=FUND_FEES[code].subscription.find(([limit])=>amount<limit);if(!tier)return 0;let rate=tier[1];return Math.round((rate>=1?rate:amount-amount/(1+rate))*100)/100}
-const BENCH=[['spx','标普500','#5278b9','USD'],['ndx','纳指100','#8d65b8','USD'],['hsi','恒生','#d79b37','HKD'],['csi300','沪深300','#d4686e','CNY'],['nikkei','日经225','#648eaa','JPY']];
+const BENCH=[['spx','标普500','#5278b9','USD'],['ndx','纳指100','#8d65b8','USD'],['hsi','恒生','#d79b37','HKD'],['csi300','沪深300','#d4686e','CNY'],['a500','中证A500','#b17a45','CNY'],['nikkei','日经225','#648eaa','JPY']];
 const $=id=>document.getElementById(id),money=(v,c)=>new Intl.NumberFormat('zh-CN',{style:'currency',currency:c,maximumFractionDigits:2}).format(v),today=()=>new Date().toLocaleDateString('en-CA',{timeZone:'Asia/Shanghai'});
 let data=null,quotes={},dimmedSeries=new Set();try{quotes=JSON.parse(localStorage.getItem('dca-market-quotes-v1'))||{}}catch{}
 function dateObj(s){return new Date(s+'T12:00:00+08:00')}

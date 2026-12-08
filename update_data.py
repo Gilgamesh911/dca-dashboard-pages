@@ -87,7 +87,7 @@ def main():
         print(f'HK history unavailable: {exc}')
         hk = old.get('hk3195', [])
     benchmarks = old.get('benchmarks', {})
-    for name, provider in [('spx', lambda: merge(fred_history('SP500'), tencent_history('us.INX'))), ('ndx', lambda: fred_history('NASDAQ100')), ('hsi', lambda: tencent_history('hkHSI')), ('csi300', lambda: tencent_history('sh000300')), ('nikkei', lambda: fred_history('NIKKEI225'))]:
+    for name, provider in [('spx', lambda: merge(fred_history('SP500'), tencent_history('us.INX'))), ('ndx', lambda: fred_history('NASDAQ100')), ('hsi', lambda: tencent_history('hkHSI')), ('csi300', lambda: tencent_history('sh000300')), ('a500', lambda: tencent_history('sh000510')), ('nikkei', lambda: fred_history('NIKKEI225'))]:
         try:
             rows = provider()
             if rows:
