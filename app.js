@@ -1,5 +1,5 @@
 const FUNDS=[['017641','标普 A'],['019305','标普 C'],['019172','纳指 A'],['019173','纳指 C']];
-const A500_PLAN={code:'022459',name:'易方达 A500 联接 A',start:'2026-12-11',day:11,baseAmount:1500,dividendMode:'reinvest'};
+const A500_PLAN={code:'022459',name:'易方达 A500 联接 A',start:'2026-12-11',day:11,baseAmount:1000,dividendMode:'reinvest'};
 const ALL_FUNDS=[...FUNDS,[A500_PLAN.code,A500_PLAN.name]];
 const HK_MONTHLY_BUDGET=1000;
 const HK_CONFIRMED_SHARES={'2026-11-10':82};
