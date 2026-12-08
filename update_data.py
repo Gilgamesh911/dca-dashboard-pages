@@ -8,7 +8,7 @@ from pathlib import Path
 from xml.etree import ElementTree
 
 ROOT = Path(__file__).resolve().parent
-FUNDS = ('017641', '019305', '019172', '019173')
+FUNDS = ('017641', '019305', '019172', '019173', '022459')
 
 def get(url):
     return json.loads(get_text(url))
