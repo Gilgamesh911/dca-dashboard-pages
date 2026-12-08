@@ -1,6 +1,7 @@
 const FUNDS=[['017641','标普 A'],['019305','标普 C'],['019172','纳指 A'],['019173','纳指 C']];
 const HK_MONTHLY_BUDGET=1000;
 const HK_CONFIRMED_SHARES={'2026-11-10':82};
+const HK_PURCHASES=[{date:'2026-12-08',shares:100,price:11.49}];
 // Alipay A-class discounted subscription rates supplied by the user; annual fund fees are already in NAV.
 const FUND_FEES={
  '017641':{subscription:[[500000,.0012],[1000000,.0008],[5000000,.0003],[Infinity,1000]],service:0,management:.005,custody:.0015,redemption:[[7,.015],[365,.005],[730,.0025],[Infinity,0]]},
@@ -23,6 +24,7 @@ function fundModel(code,end,start='2026-10-27',source=data?.funds){let navs=sour
 function portfolio(end,start='2026-10-27',source=data?.funds){let models=FUNDS.map(f=>fundModel(f[0],end,start,source)),byDate=new Map();for(let m of models)for(let p of m.series){let x=byDate.get(p.date)||{date:p.date,cost:0,value:0,known:true,fresh:true};x.cost+=p.cost;x.value+=p.value;x.known&&=p.known;x.fresh&&=p.fresh;byDate.set(p.date,x)}let series=[...byDate.values()].map(x=>({...x,roi:x.cost?100*(x.value/x.cost-1):0,profit:x.value-x.cost}));return{models,series,cost:models.reduce((a,m)=>a+m.cost,0),value:models.reduce((a,m)=>a+m.value,0),pending:models.reduce((a,m)=>a+m.pending,0),notDue:models.reduce((a,m)=>a+m.notDue,0),unknown:models.reduce((a,m)=>a+m.unknown,0),dividends:models.reduce((a,m)=>a+m.dividends,0)}}
 function hkdModel(end,start='2026-10-27',hkStart='2026-11-10'){
   const prices=data?.hk3195||[],fx=data?.fx||[],orders=months(hkStart,end);
+  const purchases=HK_PURCHASES.filter(p=>p.date>=start&&p.date>=hkStart&&p.date<=end);
   const fills=orders.map(order=>{
     const price=firstAtOrAfter(prices,order);
     if(!price)return null;
@@ -30,7 +32,7 @@ function hkdModel(end,start='2026-10-27',hkStart='2026-11-10'){
     return{date:price.date,shares,spend:shares*price.close};
   }).filter(Boolean).sort((a,b)=>a.date.localeCompare(b.date));
   const series=[];
-  let shares=0,cash=0,cost=0,costRmb=0,priced=0,oi=0,fi=0;
+  let shares=0,cash=0,cost=0,costRmb=0,priced=0,oi=0,fi=0,pi=0;
   for(const d of weekdays(start,end)){
     while(oi<orders.length&&orders[oi]<=d){
       cost+=HK_MONTHLY_BUDGET;
@@ -44,6 +46,12 @@ function hkdModel(end,start='2026-10-27',hkStart='2026-11-10'){
       priced++;
       fi++;
     }
+    while(pi<purchases.length&&purchases[pi].date<=d){
+      const purchase=purchases[pi++],amount=purchase.shares*purchase.price;
+      shares+=purchase.shares;
+      cost+=amount;
+      costRmb+=amount*(lastAtOrBefore(fx,purchase.date)?.HKD||0);
+    }
     const historical=lastAtOrBefore(prices,d);
     const live=d===today()&&quotes.hk3195?.date===d?quotes.hk3195.price:null;
     const close=live??historical?.close??0;
@@ -56,7 +64,7 @@ function hkdModel(end,start='2026-10-27',hkStart='2026-11-10'){
   return{...last,series,priced,orders:orders.length};
 }
 function combined(end,start='2026-10-27',fundSource=data?.funds,hkStart='2026-11-10'){let c=portfolio(end,start,fundSource),h=hkdModel(end,start,hkStart),byH=new Map(h.series.map(row=>[row.date,row])),series=c.series.map(row=>{let hk=byH.get(row.date),cost=row.cost+(hk?.costRmb||0),value=row.value+(hk?.valueRmb||0);return{date:row.date,cost,value,roi:cost?100*(value/cost-1):0,profit:value-cost,fresh:row.fresh&&(hk?.fresh??true)}});return{c,h,series,cost:series.at(-1)?.cost||0,value:series.at(-1)?.value||0}}
-function cashflows(end){let fx=data?.fx||[],flows=weekdays('2026-10-27',end).map(date=>({date,due:nextWorkday(date,2),amount:40}));for(let date of months('2026-11-10',end)){let rate=lastAtOrBefore(fx,date)?.HKD;if(rate)flows.push({date,due:date,amount:1000*rate})}return flows.sort((a,b)=>a.date.localeCompare(b.date))}
+function cashflows(end){let fx=data?.fx||[],flows=weekdays('2026-10-27',end).map(date=>({date,due:nextWorkday(date,2),amount:40}));for(let date of months('2026-11-10',end)){let rate=lastAtOrBefore(fx,date)?.HKD;if(rate)flows.push({date,due:date,amount:1000*rate})}for(let purchase of HK_PURCHASES.filter(p=>p.date<=end)){let rate=lastAtOrBefore(fx,purchase.date)?.HKD;if(rate)flows.push({date:purchase.date,due:purchase.date,amount:purchase.shares*purchase.price*rate})}return flows.sort((a,b)=>a.date.localeCompare(b.date))}
 function benchmarkSeries(key,currency,end){let raw=data?.benchmarks?.[key]||[],fx=data?.fx||[],prices=raw.map(row=>{let rate=currency==='CNY'?1:lastAtOrBefore(fx,row.date)?.[currency];return rate?{date:row.date,value:row.close*rate}:null}).filter(Boolean),flows=cashflows(end),fills=[];for(let flow of flows){let p=firstAtOrAfter(prices,flow.date);if(p)fills.push({date:flow.due>p.date?flow.due:p.date,units:flow.amount/p.value,amount:flow.amount})}fills.sort((a,b)=>a.date.localeCompare(b.date));let series=[],shares=0,cost=0,invested=0,flowIdx=0,fillIdx=0;for(let d of weekdays('2026-10-27',end)){while(flowIdx<flows.length&&flows[flowIdx].date<=d)cost+=flows[flowIdx++].amount;while(fillIdx<fills.length&&fills[fillIdx].date<=d){shares+=fills[fillIdx].units;invested+=fills[fillIdx].amount;fillIdx++}let p=lastAtOrBefore(prices,d),value=shares*(p?.value||0)+(cost-invested);series.push({date:d,roi:cost?100*(value/cost-1):0,fresh:p?.date===d})}return series}
 function pct(v){return`${v>=0?'+':''}${v.toFixed(2)}%`}
 function drawChart(total){let svg=$('returnsChart'),width=Math.max(320,Math.round(svg.clientWidth||650)),plotEnd=width-80;svg.setAttribute('viewBox',`0 0 ${width} 275`);let end=today(),all=[{name:'我的自选总收益',color:'#158b6f',rows:total.series.map(row=>({...row,fresh:true}))},...BENCH.map(([key,name,color,currency])=>({name,color,rows:benchmarkSeries(key,currency,end)}))],valid=all.flatMap(s=>s.rows.filter(r=>r.fresh).map(r=>r.roi)),lo=Math.min(-0.1,...valid),hi=Math.max(0.1,...valid);if(hi-lo<0.2){lo-=0.1;hi+=0.1}let dates=weekdays('2026-10-27',end),min=dateObj(dates[0]||end).getTime(),max=dateObj(dates.at(-1)||end).getTime(),x=d=>35+(plotEnd-35)*(max===min?0:(dateObj(d).getTime()-min)/(max-min)),y=v=>235-190*(v-lo)/(hi-lo),endpoints=[];let paths=all.map((s,i)=>{let rows=s.rows.filter(r=>r.fresh),last=rows.at(-1);if(last)endpoints.push({name:s.name,color:s.color,index:i,x:x(last.date),y:y(last.roi),roi:last.roi});return rows.length?`<path data-series="${i}" class="series-line" style="opacity:${dimmedSeries.has(i)?.18:1}" d="${rows.map((r,i)=>`${i?'L':'M'}${x(r.date).toFixed(1)},${y(r.roi).toFixed(1)}`).join(' ')}" fill="none" stroke="${s.color}" stroke-width="${s.name==='我的自选总收益'?3:1.8}"/><path data-series="${i}" class="series-hit" d="${rows.map((r,i)=>`${i?'L':'M'}${x(r.date).toFixed(1)},${y(r.roi).toFixed(1)}`).join(' ')}"/>`:''}).join('');endpoints.sort((a,b)=>a.y-b.y);let lastY=35,labels=endpoints.map(p=>{let yy=Math.max(p.y,lastY+14);lastY=yy;return{...p,labelY:yy}});if(labels.length&&labels.at(-1).labelY>232){let shift=labels.at(-1).labelY-232;labels.forEach(p=>p.labelY-=shift)}let tag=labels.map(p=>`<line data-series="${p.index}" x1="${p.x}" y1="${p.y}" x2="${plotEnd+5}" y2="${p.labelY}" stroke="${p.color}" stroke-width=".7" opacity="${dimmedSeries.has(p.index)?.18:1}"/><text data-series="${p.index}" x="${plotEnd+8}" y="${p.labelY+3}" style="fill:${p.color};font-weight:700;opacity:${dimmedSeries.has(p.index)?.18:1}">${pct(p.roi)}</text>`).join('');svg.innerHTML=`<line x1="35" y1="235" x2="${plotEnd}" y2="235"/><line x1="35" y1="45" x2="35" y2="235"/><line x1="35" y1="${y(0)}" x2="${plotEnd}" y2="${y(0)}" stroke-dasharray="4 4"/><text x="3" y="48">${hi.toFixed(1)}%</text><text x="3" y="238">${lo.toFixed(1)}%</text><text x="35" y="260">${dates[0]||end}</text><text x="${width-105}" y="260">${dates.at(-1)||end}</text>${paths}${tag}`;$('legend').innerHTML=all.map((s,i)=>{let last=s.rows.filter(r=>r.fresh).at(-1);return`<button type="button" class="legend-item ${dimmedSeries.has(i)?'muted':''}" data-series="${i}" aria-pressed="${!dimmedSeries.has(i)}"><i class="dot" style="background:${s.color}"></i>${s.name} <b>${last?pct(last.roi):'—'}</b></button>`}).join('')}
