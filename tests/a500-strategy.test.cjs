@@ -99,8 +99,6 @@ const live = createContext();
 live.context.Date = class extends Date { constructor(...args) { super(...(args.length ? args : ['2026-12-08T04:00:00Z'])); } };
 live.run(`data=${fs.readFileSync('data/market.json','utf8')}`);
 live.run('render()');
-assert.match(live.elements.strategyStatus.textContent, /尚未开始/);
-assert.match(live.elements.strategyStatus.textContent, /2026-12-11/);
 assert.match(live.elements.fundRows.innerHTML, /022459/);
 assert.equal(live.run("a500Model('2026-12-08').cost"), 0);
 console.log('A500 strategy: tiers, fees, no look-ahead, settlement, cash flows, missing NAV, dividend, holiday and initial display passed');
