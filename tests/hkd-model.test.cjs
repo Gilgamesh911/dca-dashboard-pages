@@ -11,6 +11,10 @@ const context = {
 vm.createContext(context);
 vm.runInContext(source, context);
 vm.runInContext(`data=${fs.readFileSync('data/market.json', 'utf8')}`, context);
+// Fix valuation fixtures independently of subsequent daily market refreshes.
+vm.runInContext(`data.hk3195=data.hk3195.filter(row=>row.date<='2026-12-08');
+  data.hk3195=data.hk3195.filter(row=>row.date!=='2026-12-08');
+  data.hk3195.push({date:'2026-12-08',close:11.49});`, context);
 
 const first = vm.runInContext("hkdModel('2026-11-10')", context);
 assert.equal(first.shares, 82);
