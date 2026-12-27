@@ -86,6 +86,14 @@ def main():
     except Exception as exc:
         print(f'HK history unavailable: {exc}')
         hk = old.get('hk3195', [])
+    us_etfs = old.get('usEtfs', {})
+    for symbol in ('VOO', 'QQQM'):
+        try:
+            rows = tencent_history('us' + symbol)
+            if rows:
+                us_etfs[symbol] = merge(us_etfs.get(symbol, []), rows)
+        except Exception as exc:
+            print(f'US ETF {symbol} unavailable: {exc}')
     benchmarks = old.get('benchmarks', {})
     for name, provider in [('spx', lambda: merge(fred_history('SP500'), tencent_history('us.INX'))), ('ndx', lambda: fred_history('NASDAQ100')), ('hsi', lambda: tencent_history('hkHSI')), ('csi300', lambda: tencent_history('sh000300')), ('a500', lambda: tencent_history('sh000510')), ('nikkei', lambda: fred_history('NIKKEI225'))]:
         try:
@@ -124,7 +132,7 @@ def main():
     if 'spx' not in quotes and len(benchmarks.get('spx', [])) >= 2:
         last, prev = benchmarks['spx'][-1], benchmarks['spx'][-2]
         quotes['spx'] = {'price': last['close'], 'changePct': 100*(last['close']/prev['close']-1), 'date': last['date'], 'source': 'FRED收盘'}
-    payload = {'updatedAt': datetime.now(timezone.utc).isoformat(), 'source': 'Eastmoney, Tencent Finance, FRED, ECB public data', 'funds': funds, 'backtestFunds': backtest_funds, 'hk3195': hk, 'quotes': quotes, 'benchmarks': benchmarks, 'fx': fx}
+    payload = {'updatedAt': datetime.now(timezone.utc).isoformat(), 'source': 'Eastmoney, Tencent Finance, FRED, ECB public data', 'funds': funds, 'backtestFunds': backtest_funds, 'hk3195': hk, 'usEtfs': us_etfs, 'quotes': quotes, 'benchmarks': benchmarks, 'fx': fx}
     target.write_text(json.dumps(payload, ensure_ascii=False, separators=(',', ':')) + '\n')
     print(f'Wrote {target}: {len(funds)} funds, {len(hk)} HK prices')
 

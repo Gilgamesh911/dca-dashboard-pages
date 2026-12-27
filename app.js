@@ -3,6 +3,11 @@ const QDII_LIMIT_CHANGE={date:'2026-12-18',amounts:{'017641':1,'019305':0,'01917
 const A500_PLAN={code:'022459',name:'易方达 A500 联接 A',start:'2026-12-11',day:11,baseAmount:1000,dividendMode:'reinvest'};
 const ALL_FUNDS=[...FUNDS,[A500_PLAN.code,A500_PLAN.name]];
 const HK_MONTHLY_BUDGET=1000;
+const HK_DCA_PAUSED_FROM='2026-12-27';
+const US_ETF_PLANS=[
+  {symbol:'VOO',name:'标普 500',start:'2027-01-11',day:11,budgetHkd:1500},
+  {symbol:'QQQM',name:'纳指 100',start:'2027-01-11',day:11,budgetHkd:400}
+];
 const HK_CONFIRMED_SHARES={'2026-11-10':82};
 const HK_PURCHASES=[{date:'2026-12-08',shares:100,price:11.49}];
 // Alipay A-class discounted subscription rates supplied by the user; annual fund fees are already in NAV.
@@ -92,7 +97,7 @@ function a500Model(end,start='2026-10-27',source=data?.funds){
 }
 function portfolio(end,start='2026-10-27',source=data?.funds){let models=[...FUNDS.map(f=>fundModel(f[0],end,start,source)),a500Model(end,start,source)],byDate=new Map();for(let m of models)for(let p of m.series){let x=byDate.get(p.date)||{date:p.date,cost:0,value:0,known:true,fresh:true};x.cost+=p.cost;x.value+=p.value;x.known&&=p.known;x.fresh&&=p.fresh;byDate.set(p.date,x)}let series=[...byDate.values()].map(x=>({...x,roi:x.cost?100*(x.value/x.cost-1):0,profit:x.value-x.cost}));return{models,series,cost:models.reduce((a,m)=>a+m.cost,0),value:models.reduce((a,m)=>a+m.value,0),pending:models.reduce((a,m)=>a+m.pending,0),notDue:models.reduce((a,m)=>a+m.notDue,0),unknown:models.reduce((a,m)=>a+m.unknown,0),dividends:models.reduce((a,m)=>a+m.dividends,0)}}
 function hkdModel(end,start='2026-10-27',hkStart='2026-11-10'){
-  const prices=data?.hk3195||[],fx=data?.fx||[],orders=months(hkStart,end);
+  const prices=data?.hk3195||[],fx=data?.fx||[],orders=months(hkStart,end).filter(date=>date<HK_DCA_PAUSED_FROM);
   const purchases=HK_PURCHASES.filter(p=>p.date>=start&&p.date>=hkStart&&p.date<=end);
   const fills=orders.map(order=>{
     const price=firstAtOrAfter(prices,order);
@@ -132,8 +137,41 @@ function hkdModel(end,start='2026-10-27',hkStart='2026-11-10'){
   const last=series.at(-1)||{cost:0,value:0,costRmb:0,valueRmb:0,shares:0,cash:0,marketValue:0};
   return{...last,series,priced,orders:orders.length};
 }
-function combined(end,start='2026-10-27',fundSource=data?.funds,hkStart='2026-11-10'){let c=portfolio(end,start,fundSource),h=hkdModel(end,start,hkStart),byH=new Map(h.series.map(row=>[row.date,row])),series=c.series.map(row=>{let hk=byH.get(row.date),cost=row.cost+(hk?.costRmb||0),value=row.value+(hk?.valueRmb||0);return{date:row.date,cost,value,roi:cost?100*(value/cost-1):0,profit:value-cost,fresh:row.fresh&&(hk?.fresh??true)}});return{c,h,series,cost:series.at(-1)?.cost||0,value:series.at(-1)?.value||0}}
-function cashflows(end){let fx=data?.fx||[],flows=weekdays('2026-10-27',end).map(date=>({date,due:nextWorkday(date,2),amount:FUNDS.reduce((sum,[code])=>sum+qdiiDailyAmount(code,date),0)})).filter(flow=>flow.amount>0);for(let date of months('2026-11-10',end)){let rate=lastAtOrBefore(fx,date)?.HKD;if(rate)flows.push({date,due:date,amount:1000*rate})}for(let purchase of HK_PURCHASES.filter(p=>p.date<=end)){let rate=lastAtOrBefore(fx,purchase.date)?.HKD;if(rate)flows.push({date:purchase.date,due:purchase.date,amount:purchase.shares*purchase.price*rate})}for(let order of a500Model(end).transactions)if(order.amount)flows.push({date:order.date,due:order.due,amount:order.amount});return flows.sort((a,b)=>a.date.localeCompare(b.date))}
+function usEtfOrders(plan,end){
+  return monthlyPlanDates(plan.start,end,plan.day).map(scheduled=>({scheduled,date:weekdays(scheduled,nextWorkday(scheduled,1))[0],amount:plan.budgetHkd})).filter(order=>order.date<=end);
+}
+function usEtfModel(plan,end,start='2026-10-27'){
+  const prices=data?.usEtfs?.[plan.symbol]||[],fx=data?.fx||[],orders=usEtfOrders(plan,end);
+  const fills=orders.map(order=>{
+    const price=firstAtOrAfter(prices,order.date);
+    const rate=price&&lastAtOrBefore(fx,price.date);
+    if(!price||!(price.close>0)||!(rate?.HKD>0)||!(rate?.USD>0))return null;
+    const unitHkd=price.close*rate.USD/rate.HKD;
+    const shares=Math.floor(order.amount/unitHkd*1e6)/1e6;
+    return{date:price.date,shares,spend:shares*unitHkd};
+  }).filter(Boolean).sort((a,b)=>a.date.localeCompare(b.date));
+  let shares=0,cash=0,cost=0,costRmb=0,oi=0,fi=0;
+  const series=[];
+  for(const date of weekdays(start,end)){
+    while(oi<orders.length&&orders[oi].date<=date){const order=orders[oi++];cost+=order.amount;cash+=order.amount;costRmb+=order.amount*(lastAtOrBefore(fx,order.date)?.HKD||0)}
+    while(fi<fills.length&&fills[fi].date<=date){shares+=fills[fi].shares;cash-=fills[fi].spend;fi++}
+    const price=lastAtOrBefore(prices,date),rate=lastAtOrBefore(fx,date);
+    const marketValueUsd=shares*(price?.close||0),marketValue=rate?.HKD?marketValueUsd*(rate.USD||0)/rate.HKD:0,value=marketValue+cash;
+    series.push({date,shares,cash,cost,costRmb,marketValueUsd,marketValue,value,valueRmb:value*(rate?.HKD||0),fresh:shares===0||price?.date===date});
+  }
+  return{...(series.at(-1)||{shares:0,cash:0,cost:0,costRmb:0,marketValueUsd:0,marketValue:0,value:0,valueRmb:0}),symbol:plan.symbol,series,priced:fi,orders:orders.length,price:lastAtOrBefore(prices,end)};
+}
+function usEtfPortfolio(end,start='2026-10-27'){
+  const models=US_ETF_PLANS.map(plan=>usEtfModel(plan,end,start)),byDate=new Map();
+  for(const model of models)for(const row of model.series){const sum=byDate.get(row.date)||{date:row.date,cost:0,value:0,costRmb:0,valueRmb:0,fresh:true};sum.cost+=row.cost;sum.value+=row.value;sum.costRmb+=row.costRmb;sum.valueRmb+=row.valueRmb;sum.fresh&&=row.fresh;byDate.set(row.date,sum)}
+  const series=[...byDate.values()];return{...(series.at(-1)||{cost:0,value:0,costRmb:0,valueRmb:0}),models,series};
+}
+function combined(end,start='2026-10-27',fundSource=data?.funds,hkStart='2026-11-10'){
+  const c=portfolio(end,start,fundSource),h=hkdModel(end,start,hkStart),u=usEtfPortfolio(end,start),byH=new Map(h.series.map(row=>[row.date,row])),byU=new Map(u.series.map(row=>[row.date,row]));
+  const series=c.series.map(row=>{const hk=byH.get(row.date),us=byU.get(row.date),cost=row.cost+(hk?.costRmb||0)+(us?.costRmb||0),value=row.value+(hk?.valueRmb||0)+(us?.valueRmb||0);return{date:row.date,cost,value,roi:cost?100*(value/cost-1):0,profit:value-cost,fresh:row.fresh&&(hk?.fresh??true)&&(us?.fresh??true)}});
+  return{c,h,u,series,cost:series.at(-1)?.cost||0,value:series.at(-1)?.value||0};
+}
+function cashflows(end){let fx=data?.fx||[],flows=weekdays('2026-10-27',end).map(date=>({date,due:nextWorkday(date,2),amount:FUNDS.reduce((sum,[code])=>sum+qdiiDailyAmount(code,date),0)})).filter(flow=>flow.amount>0);for(let date of months('2026-11-10',end).filter(date=>date<HK_DCA_PAUSED_FROM)){let rate=lastAtOrBefore(fx,date)?.HKD;if(rate)flows.push({date,due:date,amount:1000*rate})}for(let purchase of HK_PURCHASES.filter(p=>p.date<=end)){let rate=lastAtOrBefore(fx,purchase.date)?.HKD;if(rate)flows.push({date:purchase.date,due:purchase.date,amount:purchase.shares*purchase.price*rate})}for(const plan of US_ETF_PLANS)for(const order of usEtfOrders(plan,end)){const rate=lastAtOrBefore(fx,order.date)?.HKD;if(rate)flows.push({date:order.date,due:order.date,amount:order.amount*rate})}for(let order of a500Model(end).transactions)if(order.amount)flows.push({date:order.date,due:order.due,amount:order.amount});return flows.sort((a,b)=>a.date.localeCompare(b.date))}
 function benchmarkSeries(key,currency,end){let raw=data?.benchmarks?.[key]||[],fx=data?.fx||[],prices=raw.map(row=>{let rate=currency==='CNY'?1:lastAtOrBefore(fx,row.date)?.[currency];return rate?{date:row.date,value:row.close*rate}:null}).filter(Boolean),flows=cashflows(end),fills=[];for(let flow of flows){let p=firstAtOrAfter(prices,flow.date);if(p)fills.push({date:flow.due>p.date?flow.due:p.date,units:flow.amount/p.value,amount:flow.amount})}fills.sort((a,b)=>a.date.localeCompare(b.date));let series=[],shares=0,cost=0,invested=0,flowIdx=0,fillIdx=0;for(let d of weekdays('2026-10-27',end)){while(flowIdx<flows.length&&flows[flowIdx].date<=d)cost+=flows[flowIdx++].amount;while(fillIdx<fills.length&&fills[fillIdx].date<=d){shares+=fills[fillIdx].units;invested+=fills[fillIdx].amount;fillIdx++}let p=lastAtOrBefore(prices,d),value=shares*(p?.value||0)+(cost-invested);series.push({date:d,roi:cost?100*(value/cost-1):0,fresh:p?.date===d})}return series}
 function pct(v){return`${v>=0?'+':''}${v.toFixed(2)}%`}
 function drawChart(total){let svg=$('returnsChart'),width=Math.max(320,Math.round(svg.clientWidth||650)),plotEnd=width-80;svg.setAttribute('viewBox',`0 0 ${width} 275`);let end=today(),all=[{name:'我的自选总收益',color:'#158b6f',rows:total.series.map(row=>({...row,fresh:true}))},...BENCH.map(([key,name,color,currency])=>({name,color,rows:benchmarkSeries(key,currency,end)}))],valid=all.flatMap(s=>s.rows.filter(r=>r.fresh).map(r=>r.roi)),lo=Math.min(-0.1,...valid),hi=Math.max(0.1,...valid);if(hi-lo<0.2){lo-=0.1;hi+=0.1}let dates=weekdays('2026-10-27',end),min=dateObj(dates[0]||end).getTime(),max=dateObj(dates.at(-1)||end).getTime(),x=d=>35+(plotEnd-35)*(max===min?0:(dateObj(d).getTime()-min)/(max-min)),y=v=>235-190*(v-lo)/(hi-lo),endpoints=[];let paths=all.map((s,i)=>{let rows=s.rows.filter(r=>r.fresh),last=rows.at(-1);if(last)endpoints.push({name:s.name,color:s.color,index:i,x:x(last.date),y:y(last.roi),roi:last.roi});return rows.length?`<path data-series="${i}" class="series-line" style="opacity:${dimmedSeries.has(i)?.18:1}" d="${rows.map((r,i)=>`${i?'L':'M'}${x(r.date).toFixed(1)},${y(r.roi).toFixed(1)}`).join(' ')}" fill="none" stroke="${s.color}" stroke-width="${s.name==='我的自选总收益'?3:1.8}"/><path data-series="${i}" class="series-hit" d="${rows.map((r,i)=>`${i?'L':'M'}${x(r.date).toFixed(1)},${y(r.roi).toFixed(1)}`).join(' ')}"/>`:''}).join('');endpoints.sort((a,b)=>a.y-b.y);let lastY=35,labels=endpoints.map(p=>{let yy=Math.max(p.y,lastY+14);lastY=yy;return{...p,labelY:yy}});if(labels.length&&labels.at(-1).labelY>232){let shift=labels.at(-1).labelY-232;labels.forEach(p=>p.labelY-=shift)}let tag=labels.map(p=>`<line data-series="${p.index}" x1="${p.x}" y1="${p.y}" x2="${plotEnd+5}" y2="${p.labelY}" stroke="${p.color}" stroke-width=".7" opacity="${dimmedSeries.has(p.index)?.18:1}"/><text data-series="${p.index}" x="${plotEnd+8}" y="${p.labelY+3}" style="fill:${p.color};font-weight:700;opacity:${dimmedSeries.has(p.index)?.18:1}">${pct(p.roi)}</text>`).join('');svg.innerHTML=`<line x1="35" y1="235" x2="${plotEnd}" y2="235"/><line x1="35" y1="45" x2="35" y2="235"/><line x1="35" y1="${y(0)}" x2="${plotEnd}" y2="${y(0)}" stroke-dasharray="4 4"/><text x="3" y="48">${hi.toFixed(1)}%</text><text x="3" y="238">${lo.toFixed(1)}%</text><text x="35" y="260">${dates[0]||end}</text><text x="${width-105}" y="260">${dates.at(-1)||end}</text>${paths}${tag}`;$('legend').innerHTML=all.map((s,i)=>{let last=s.rows.filter(r=>r.fresh).at(-1);return`<button type="button" class="legend-item ${dimmedSeries.has(i)?'muted':''}" data-series="${i}" aria-pressed="${!dimmedSeries.has(i)}"><i class="dot" style="background:${s.color}"></i>${s.name} <b>${last?pct(last.roi):'—'}</b></button>`}).join('')}
@@ -147,13 +185,13 @@ function currentHoldings(end){
   return{date:holdings.date,rows,cost:sum('cost'),value:sum('value'),profit:sum('profit')};
 }
 function render(){
-  const end=today(),total=combined(end),p=total.c,h=total.h,actual=currentHoldings(end);
+  const end=today(),total=combined(end),p=total.c,h=total.h,u=total.u,actual=currentHoldings(end);
   const cnyCost=actual?.cost??p.cost,cnyValue=actual?.value??p.value;
   $('cnyValue').textContent=`${money(cnyCost,'CNY')} / ${data?money(cnyValue,'CNY'):'待净值'}`;
   $('cnyProfit').textContent=actual?`持仓成本 / 持有金额 · ${actual.date} 支付宝截图 · 持有收益 ${money(actual.profit,'CNY')}`:`投入 / 估算资产 · ${p.models.reduce((n,m)=>n+m.priced,0)}/${p.models.reduce((n,m)=>n+m.orders,0)} 笔已估份额 · 盈亏 ${money(p.value-p.cost,'CNY')}`;
-  $('hkdValue').textContent=h.orders?`${h.shares} 股 · 市值 ${money(h.marketValue,'HKD')}`:'尚未开始';
-  $('hkdProfit').textContent=`投入 ${money(h.cost,'HKD')} · 含估算余款 ${money(h.cash,'HKD')} 的总值 ${money(h.value,'HKD')} · 盈亏 ${money(h.value-h.cost,'HKD')} · ${h.priced}/${h.orders} 期`;
-  const cost=actual?actual.cost+h.costRmb:total.cost,value=actual?actual.value+h.valueRmb:total.value;
+  $('hkdValue').textContent=u.cost?`${money(h.value+u.value,'HKD')} · ETF 合计`:h.orders?`${h.shares} 股 · 市值 ${money(h.marketValue,'HKD')}`:'尚未开始';
+  $('hkdProfit').textContent=u.cost?`投入 ${money(h.cost+u.cost,'HKD')} · 盈亏 ${money(h.value+u.value-h.cost-u.cost,'HKD')} · 含 03195 已有持仓`:`投入 ${money(h.cost,'HKD')} · 含估算余款 ${money(h.cash,'HKD')} 的总值 ${money(h.value,'HKD')} · 盈亏 ${money(h.value-h.cost,'HKD')} · ${h.priced}/${h.orders} 期`;
+  const cost=actual?actual.cost+h.costRmb+u.costRmb:total.cost,value=actual?actual.value+h.valueRmb+u.valueRmb:total.value;
   $('totalValue').textContent=data?`${money(cost,'CNY')} / ${money(value,'CNY')}`:'待数据';
   $('totalNote').textContent=`${actual?'持仓成本 / 资产（支付宝截图＋富途估算）':'投入 / 估算资产（港币按每日汇率折算）'} · ${cost?pct(100*(value/cost-1)):'—'}`;
   $('fundRows').innerHTML=ALL_FUNDS.map(([code,name],i)=>{
@@ -162,6 +200,7 @@ function render(){
   }).join('');
   $('dividendStatus').textContent=actual?` · ${actual.date} 支付宝持仓`:(p.dividends?` · 已计 ${p.dividends} 次红利再投事件`:' · 已设红利再投；目前无已识别分红');
   $('historyNote').textContent=actual?'当前金额按支付宝截图同步；曲线和日历仍为历史计划估算，未将持仓校准差额计为当日收益。截图未提供份额、费用及待确认明细，相关栏显示“—”。':'';
+  $('usEtfRows').innerHTML=US_ETF_PLANS.map((plan,i)=>{const model=u.models[i],status=end<plan.start?'尚未开始':model.priced<model.orders?'待成交行情':'估算';return `<tr><td><b>${plan.symbol}</b> <span class="small">${plan.name}</span></td><td>${money(plan.budgetHkd,'HKD')} / 月</td><td>${plan.start}</td><td>${model.price?money(model.price.close,'USD'):'—'} <span class="small">${model.price?.date||''}</span></td><td>${model.shares.toFixed(6)} 股</td><td>${money(model.marketValueUsd,'USD')}</td><td>${status}</td></tr>`}).join('');
   if(data){drawChart(total);drawHeatmap(total)}
 }
 function renderQuotes(){let items=[['spx','标普500','点','纽约'],['ndx','纳指100','点','纽约'],['hk3195','3195','HK$','香港']];$('quotes').innerHTML=items.map(([key,name,unit,zone])=>{let q=quotes[key],pct=q?.changePct||0,stamp=q?.date|| (q?.timestamp?new Date(q.timestamp*1000).toLocaleString('zh-CN',{timeZone:zone==='香港'?'Asia/Hong_Kong':'America/New_York',hour12:false}):'—');return `<div class="card quote"><div><div class="label">${name}</div><div class="number">${q?`${unit==='HK$'?'HK$':''}${q.price.toLocaleString('zh-CN',{maximumFractionDigits:2})}`:'—'}</div><div class="small">${stamp} ${zone}</div></div><b class="${pct>0?'up':pct<0?'down':'flat'}">${q?`${pct>=0?'+':''}${pct.toFixed(2)}%`:'待行情'}</b></div>`}).join('')}
